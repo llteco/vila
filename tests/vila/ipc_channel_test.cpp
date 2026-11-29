@@ -18,6 +18,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <random>
 #include <string>
@@ -57,11 +58,11 @@ std::string Tag() {
   return std::to_string(device());
 }
 
-/// A directory of this test's own under the temp directory, removed when the
-/// test ends: the owner's alone, so nobody else writes where a socket goes.
+/// A directory of this test's own, removed when the test ends: the owner's
+/// alone, so nobody else writes where a socket goes. Bazel hands a test one
+/// (`TEST_TMPDIR`); built by hand, the test keeps it next to itself.
 struct TempDir {
-  TempDir() : path(Make()) {}
-
+  TempDir() = default;
   TempDir(const TempDir&) = delete;
   TempDir& operator=(const TempDir&) = delete;
 
@@ -70,15 +71,18 @@ struct TempDir {
     std::filesystem::remove_all(path, ec);
   }
 
-  std::filesystem::path path;
+  std::filesystem::path path = Make();
 
  private:
   static std::filesystem::path Make() {
     std::error_code ec;
-    std::filesystem::path path =
-        std::filesystem::temp_directory_path(ec) / ("vila-ipc-test-" + Tag());
+    const char* given = std::getenv("TEST_TMPDIR");
+    std::filesystem::path root = given != nullptr
+                                     ? std::filesystem::path(given)
+                                     : std::filesystem::current_path(ec);
+    std::filesystem::path path = root / ("vila-ipc-test-" + Tag());
     std::filesystem::remove_all(path, ec);
-    std::filesystem::create_directory(path, ec);
+    std::filesystem::create_directories(path, ec);
     return path;
   }
 };
