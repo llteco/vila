@@ -30,8 +30,8 @@
 #include <string_view>
 #include <thread>
 #include <utility>
-#include <vector>
 
+#include "vila/ipc/frame_internals.h"
 #include "vila/status/status.h"
 #include "vila/status/statusor.h"
 
@@ -52,6 +52,10 @@
 #endif
 
 namespace vila::ipc {
+
+using internal_frame::FrameSize;
+using internal_frame::kPrefixSize;
+using internal_frame::PutLength;
 
 #ifdef _WIN32
 using Handle = HANDLE;
@@ -78,9 +82,6 @@ constexpr auto kRetryInterval = std::chrono::milliseconds(10);
 
 /// The most one read or write call moves.
 constexpr std::size_t kChunk = 1U << 30U;
-
-/// The size of a frame's length prefix.
-constexpr std::size_t kPrefixSize = 4;
 
 /// The OS error `code`, as a status.
 static Status SystemError(std::string_view what, int code) {
@@ -119,9 +120,9 @@ static std::wstring Widen(std::string_view text) {
 }
 #endif
 
-/// Open the client end of `endpoint` into `handle`. `wait_time_out` when the
-/// serving end is not there, or has no instance free: worth trying again.
-static Status TryOpen(const std::string& endpoint, Handle* handle) {
+/// Open the client end of `endpoint`. `wait_time_out` when the serving end is
+/// not there, or has no instance free: worth trying again.
+static StatusOr<Handle> TryOpen(const std::string& endpoint) {
 #ifdef _WIN32
   std::wstring wide = Widen(endpoint);
   Handle opened = CreateFileW(
@@ -129,8 +130,7 @@ static Status TryOpen(const std::string& endpoint, Handle* handle) {
       nullptr
   );
   if (opened != InvalidHandle()) {
-    *handle = opened;
-    return Success();
+    return opened;
   }
   const auto kCode = static_cast<int>(GetLastError());
   if (kCode == ERROR_PIPE_BUSY || kCode == ERROR_FILE_NOT_FOUND) {
@@ -155,8 +155,7 @@ static Status TryOpen(const std::string& endpoint, Handle* handle) {
     }
     return SystemError("connect", kCode);
   }
-  *handle = opened;
-  return Success();
+  return opened;
 #endif
 }
 
@@ -235,31 +234,6 @@ static Status WriteAll(
   return Success();
 }
 
-/// `value` as the little-endian length prefix, into the first `kPrefixSize`
-/// bytes of `out`.
-static void PutLength(std::uint32_t value, std::uint8_t* out) {
-  for (std::size_t i = 0; i < kPrefixSize; i++) {
-    out[i] = static_cast<std::uint8_t>(value >> (8 * i));
-  }
-}
-
-/// The frame size in the length prefix `bytes`: it counts the kind byte, so
-/// a frame is never shorter than 1, nor longer than `max_frame`.
-static StatusOr<std::size_t> FrameSize(
-    const std::uint8_t* bytes, std::size_t max_frame
-) {
-  std::uint32_t length = 0;
-  for (std::size_t i = 0; i < kPrefixSize; i++) {
-    length |= static_cast<std::uint32_t>(bytes[i]) << (8 * i);
-  }
-  if (length == 0 || length > max_frame) {
-    return InvalidArguments(
-        "frame length {} is out of range (1..{})", length, max_frame
-    );
-  }
-  return static_cast<std::size_t>(length);
-}
-
 /// Write one frame: the head, then `size` bytes of `payload` of `kind`.
 static Status SendParts(
     Handle handle,
@@ -282,11 +256,10 @@ static Status SendParts(
 }
 
 #ifdef _WIN32
-/// Create the pipe instance that waits for the next client of `endpoint`,
-/// into `instance`. The first instance of a pipe is refused while another
-/// listener serves it.
-static Status CreateInstance(
-    const std::string& endpoint, bool first, Handle* instance
+/// Create the pipe instance that waits for the next client of `endpoint`. The
+/// first instance of a pipe is refused while another listener serves it.
+static StatusOr<Handle> CreateInstance(
+    const std::string& endpoint, bool first
 ) {
   std::wstring wide = Widen(endpoint);
   const auto kFlag = first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0;
@@ -303,20 +276,20 @@ static Status CreateInstance(
     }
     return SystemError("CreateNamedPipeW", kCode);
   }
-  *instance = created;
-  return Success();
+  return created;
 }
 
 /// Make sure a pipe instance waits for the next client of `endpoint`.
 static Status AwaitNext(
-    const std::string& endpoint, bool* first, Handle* pending
+    const std::string& endpoint, bool& first, Handle& pending
 ) {
-  if (*pending != InvalidHandle()) return Success();
-  if (Status created = CreateInstance(endpoint, *first, pending);
-      !created.Ok()) {
-    return created;
+  if (pending != InvalidHandle()) return Success();
+  StatusOr<Handle> created = CreateInstance(endpoint, first);
+  if (!created.Ok()) {
+    return created.status();
   }
-  *first = false;
+  pending = created.ValueOrDie();
+  first = false;
   return Success();
 }
 #endif
@@ -339,40 +312,6 @@ struct Listener::Impl {
 #endif
 };
 
-std::vector<std::uint8_t> EncodeFrame(const Frame& frame) {
-  const std::size_t kLength = frame.payload.size() + 1;
-  std::vector<std::uint8_t> bytes;
-  bytes.reserve(kLength + kPrefixSize);
-  std::array<std::uint8_t, kPrefixSize> prefix{};
-  PutLength(static_cast<std::uint32_t>(kLength), prefix.data());
-  bytes.insert(bytes.end(), prefix.begin(), prefix.end());
-  bytes.push_back(frame.kind);
-  bytes.insert(bytes.end(), frame.payload.begin(), frame.payload.end());
-  return bytes;
-}
-
-StatusOr<Frame> DecodeFrame(
-    const std::uint8_t* data, std::size_t size, std::size_t max_frame
-) {
-  if (size < kPrefixSize) {
-    return InvalidArguments("frame of {} bytes has no length prefix", size);
-  }
-  StatusOr<std::size_t> length = FrameSize(data, max_frame);
-  if (!length.Ok()) {
-    return length.status();
-  }
-  const std::size_t kWhole = kPrefixSize + length.ValueOrDie();
-  if (size != kWhole) {
-    return InvalidArguments(
-        "the length prefix says {} bytes, the frame has {}", kWhole, size
-    );
-  }
-  Frame frame;
-  frame.kind = data[kPrefixSize];
-  frame.payload.assign(data + kPrefixSize + 1, data + size);
-  return frame;
-}
-
 Channel::Channel() = default;
 
 Channel::Channel(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -380,7 +319,10 @@ Channel::Channel(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Channel::Channel(Channel&& other) noexcept : impl_(std::move(other.impl_)) {}
 
 Channel& Channel::operator=(Channel&& other) noexcept {
-  impl_ = std::move(other.impl_);
+  if (this != &other) {
+    Close();
+    impl_ = std::move(other.impl_);
+  }
   return *this;
 }
 
@@ -398,13 +340,14 @@ StatusOr<Channel> Channel::Connect(
 #endif
   const auto kDeadline = std::chrono::steady_clock::now() + timeout;
   for (;;) {
-    Status opened = TryOpen(impl->endpoint, &impl->handle);
+    StatusOr<Handle> opened = TryOpen(impl->endpoint);
     if (opened.Ok()) {
+      impl->handle = opened.ValueOrDie();
       return Channel(std::move(impl));
     }
-    if (opened.Code() != ErrorCode::wait_time_out ||
+    if (opened.status().Code() != ErrorCode::wait_time_out ||
         std::chrono::steady_clock::now() >= kDeadline) {
-      return opened;
+      return opened.status();
     }
     std::this_thread::sleep_for(kRetryInterval);
   }
@@ -476,15 +419,17 @@ StatusOr<Frame> Channel::Receive(std::size_t max_frame) {
 void Channel::Close() {
   if (impl_ && impl_->handle != InvalidHandle()) {
     Release(impl_->handle);
-    impl_->handle = InvalidHandle();
   }
+  // Let go of the endpoint as well, so that I/O on a closed channel is
+  // refused as it is on a closed listener.
+  impl_.reset();
 }
 
 bool Channel::IsOpen() const {
   return impl_ && impl_->handle != InvalidHandle();
 }
 
-std::string_view Channel::endpoint() const {
+std::string_view Channel::Endpoint() const {
   return impl_ ? std::string_view(impl_->endpoint) : std::string_view();
 }
 
@@ -495,7 +440,10 @@ Listener::Listener(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Listener::Listener(Listener&& other) noexcept : impl_(std::move(other.impl_)) {}
 
 Listener& Listener::operator=(Listener&& other) noexcept {
-  impl_ = std::move(other.impl_);
+  if (this != &other) {
+    Close();
+    impl_ = std::move(other.impl_);
+  }
   return *this;
 }
 
@@ -505,11 +453,11 @@ StatusOr<Listener> Listener::Listen(std::string_view endpoint) {
   auto impl = std::make_unique<Impl>();
   impl->endpoint = endpoint;
 #ifdef _WIN32
-  if (Status created =
-          CreateInstance(impl->endpoint, impl->first, &impl->pending);
-      !created.Ok()) {
-    return created;
+  StatusOr<Handle> created = CreateInstance(impl->endpoint, impl->first);
+  if (!created.Ok()) {
+    return created.status();
   }
+  impl->pending = created.ValueOrDie();
   impl->first = false;
 #else
   if (impl->endpoint.size() >= sizeof(sockaddr_un::sun_path)) {
@@ -517,9 +465,8 @@ StatusOr<Listener> Listener::Listen(std::string_view endpoint) {
   }
   // A socket file a dead server left behind must go; a live server's stays.
   if (::access(impl->endpoint.c_str(), F_OK) == 0) {
-    Handle probe = InvalidHandle();
-    if (TryOpen(impl->endpoint, &probe).Ok()) {
-      Release(probe);
+    if (StatusOr<Handle> probe = TryOpen(impl->endpoint); probe.Ok()) {
+      Release(probe.ValueOrDie());
       return InvalidCall("{} is served by another listener", endpoint);
     }
     if (::unlink(impl->endpoint.c_str()) != 0) {
@@ -567,7 +514,7 @@ StatusOr<Channel> Listener::Accept() {
     for (;;) {
       // Every client served costs one instance, made for the next one.
       if (Status ready =
-              AwaitNext(impl_->endpoint, &impl_->first, &impl_->pending);
+              AwaitNext(impl_->endpoint, impl_->first, impl_->pending);
           !ready.Ok()) {
         return ready;
       }
@@ -589,7 +536,10 @@ StatusOr<Channel> Listener::Accept() {
   Channel connected = adopted(instance.ValueOrDie());
   // Let the next client in while this one is served. Should it fail, the
   // next Accept says so: nothing waits then.
-  CreateInstance(impl_->endpoint, false, &impl_->pending);
+  if (StatusOr<Handle> next = CreateInstance(impl_->endpoint, false);
+      next.Ok()) {
+    impl_->pending = next.ValueOrDie();
+  }
   return connected;
 #else
   Handle client = InvalidHandle();
@@ -616,7 +566,7 @@ void Listener::Close() {
   impl_.reset();
 }
 
-std::string_view Listener::endpoint() const {
+std::string_view Listener::Endpoint() const {
   return impl_ ? std::string_view(impl_->endpoint) : std::string_view();
 }
 

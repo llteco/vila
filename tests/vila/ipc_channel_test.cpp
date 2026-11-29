@@ -17,31 +17,34 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <random>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #include "vila/ipc/channel.h"
+#include "vila/status/status.h"
+#include "vila/status/statusor.h"
 
 namespace vila::ipc {
-namespace {
 
 using namespace std::chrono_literals;
 
 /// gtest checks for vila's `Status` and `StatusOr`.
-inline bool Ok(const Status& status) { return status.Ok(); }
+static bool Ok(const Status& status) { return status.Ok(); }
 
 template <class T>
 bool Ok(const StatusOr<T>& status_or) {
   return status_or.Ok();
 }
 
-inline std::string Text(const Status& status) { return status.ToString(); }
+static std::string Text(const Status& status) { return status.ToString(); }
 
 template <class T>
 std::string Text(const StatusOr<T>& status_or) {
@@ -53,7 +56,7 @@ std::string Text(const StatusOr<T>& status_or) {
 #define VILA_EXPECT_OK(expr) EXPECT_TRUE(Ok(expr)) << Text(expr)
 
 /// A name no other test, or run, uses.
-std::string Tag() {
+static std::string Tag() {
   std::random_device device;
   return std::to_string(device());
 }
@@ -89,17 +92,17 @@ struct TempDir {
 
 /// The endpoint to serve for `dir`: a pipe name on Windows, a socket file in
 /// `dir` elsewhere.
-std::string Endpoint(const TempDir& dir) {
+static std::string Endpoint(const TempDir& dir) {
 #ifdef _WIN32
   (void)dir;
-  return std::string("\\\\.\\pipe\\vila-ipc-test-") + Tag();
+  return std::string(R"(\\.\pipe\vila-ipc-test-)") + Tag();
 #else
   return (dir.path / "sock").string();
 #endif
 }
 
 /// A frame of `kind` with `payload`.
-Frame FrameOf(uint8_t kind, std::vector<uint8_t> payload) {
+static Frame FrameOf(std::uint8_t kind, std::vector<std::uint8_t> payload) {
   Frame frame;
   frame.kind = kind;
   frame.payload = std::move(payload);
@@ -107,11 +110,11 @@ Frame FrameOf(uint8_t kind, std::vector<uint8_t> payload) {
 }
 
 /// A frame of `kind` whose payload is `size` bytes of `fill`.
-Frame MakeFrame(uint8_t kind, size_t size, uint8_t fill) {
-  return FrameOf(kind, std::vector<uint8_t>(size, fill));
+static Frame MakeFrame(std::uint8_t kind, std::size_t size, std::uint8_t fill) {
+  return FrameOf(kind, std::vector<std::uint8_t>(size, fill));
 }
 
-bool SameFrame(const Frame& a, const Frame& b) {
+static bool SameFrame(const Frame& a, const Frame& b) {
   return a.kind == b.kind && a.payload == b.payload;
 }
 
@@ -123,37 +126,39 @@ struct Loopback {
 };
 
 /// Serve the endpoint of `dir` once.
-Loopback Connect(const TempDir& dir) {
+static Loopback Connect(const TempDir& dir) {
   Loopback loop;
   loop.listener = Listener::Listen(Endpoint(dir)).ConsumeValueOrDie();
   std::thread serving([&loop] {
     loop.server = loop.listener.Accept().ConsumeValueOrDie();
   });
-  loop.client = Channel::Connect(loop.listener.endpoint()).ConsumeValueOrDie();
+  loop.client = Channel::Connect(loop.listener.Endpoint()).ConsumeValueOrDie();
   serving.join();
   return loop;
 }
 
-TEST(IpcChannel, frame_round_trips_through_its_bytes) {
+TEST(IpcChannel, FrameRoundTripsThroughItsBytes) {
   const Frame sent = FrameOf(0x7b, {1, 2, 3, 0xff});
   const auto bytes = EncodeFrame(sent);
   // The length (5) counts the kind byte next to the four payload bytes.
-  EXPECT_EQ(bytes, (std::vector<uint8_t>{5, 0, 0, 0, 0x7b, 1, 2, 3, 0xff}));
+  EXPECT_EQ(
+      bytes, (std::vector<std::uint8_t>{5, 0, 0, 0, 0x7b, 1, 2, 3, 0xff})
+  );
   const auto got = DecodeFrame(bytes.data(), bytes.size());
   VILA_ASSERT_OK(got);
   EXPECT_TRUE(SameFrame(got.ValueOrDie(), sent));
 }
 
-TEST(IpcChannel, a_frame_without_payload_round_trips) {
+TEST(IpcChannel, FrameWithoutPayloadRoundTrips) {
   const Frame sent = FrameOf(0xa1, {});
   const auto bytes = EncodeFrame(sent);
-  EXPECT_EQ(bytes, (std::vector<uint8_t>{1, 0, 0, 0, 0xa1}));
+  EXPECT_EQ(bytes, (std::vector<std::uint8_t>{1, 0, 0, 0, 0xa1}));
   const auto got = DecodeFrame(bytes.data(), bytes.size());
   VILA_ASSERT_OK(got);
   EXPECT_TRUE(SameFrame(got.ValueOrDie(), sent));
 }
 
-TEST(IpcChannel, a_string_goes_as_a_frame_of_no_kind) {
+TEST(IpcChannel, StringGoesAsAFrameOfNoKind) {
   TempDir dir;
   Loopback loop = Connect(dir);
   // For a peer that takes its requests as text.
@@ -162,19 +167,14 @@ TEST(IpcChannel, a_string_goes_as_a_frame_of_no_kind) {
   const auto got = loop.server.Receive();
   VILA_ASSERT_OK(got);
   EXPECT_EQ(got.ValueOrDie().kind, 0);
-  EXPECT_EQ(
-      std::string(
-          reinterpret_cast<const char*>(got.ValueOrDie().payload.data()),
-          got.ValueOrDie().payload.size()
-      ),
-      "plain text"
-  );
+  const auto& payload = got.ValueOrDie().payload;
+  EXPECT_EQ(std::string(payload.begin(), payload.end()), "plain text");
   const auto empty = loop.server.Receive();
   VILA_ASSERT_OK(empty);
   EXPECT_TRUE(empty.ValueOrDie().payload.empty());
 }
 
-TEST(IpcChannel, decode_refuses_bytes_that_are_not_one_frame) {
+TEST(IpcChannel, DecodeRefusesBytesThatAreNotOneFrame) {
   const auto bytes = EncodeFrame(FrameOf(3, {1, 2, 3}));
   const auto refused = ErrorCode::invalid_arguments;
   // Truncated, then followed by one byte too many.
@@ -183,14 +183,14 @@ TEST(IpcChannel, decode_refuses_bytes_that_are_not_one_frame) {
   longer.push_back(0);
   EXPECT_EQ(DecodeFrame(longer.data(), longer.size()).status(), refused);
   // A length of zero counts no kind byte; one past the limit is refused.
-  const std::vector<uint8_t> zero_length{0, 0, 0, 0};
+  const std::vector<std::uint8_t> zero_length{0, 0, 0, 0};
   EXPECT_EQ(
       DecodeFrame(zero_length.data(), zero_length.size()).status(), refused
   );
   EXPECT_EQ(DecodeFrame(bytes.data(), bytes.size(), 3).status(), refused);
 }
 
-TEST(IpcChannel, frames_cross_a_channel_in_order_both_ways) {
+TEST(IpcChannel, FramesCrossAChannelInOrderBothWays) {
   TempDir dir;
   Loopback loop = Connect(dir);
   EXPECT_TRUE(loop.server.IsOpen());
@@ -214,7 +214,7 @@ TEST(IpcChannel, frames_cross_a_channel_in_order_both_ways) {
   EXPECT_TRUE(SameFrame(got_reply.ValueOrDie(), reply));
 }
 
-TEST(IpcChannel, a_frame_larger_than_the_pipe_buffer_crosses) {
+TEST(IpcChannel, FrameLargerThanThePipeBufferCrosses) {
   TempDir dir;
   Loopback loop = Connect(dir);
   // Written while nobody reads yet: more than a pipe buffer holds.
@@ -232,7 +232,7 @@ TEST(IpcChannel, a_frame_larger_than_the_pipe_buffer_crosses) {
   EXPECT_TRUE(SameFrame(received, big));
 }
 
-TEST(IpcChannel, a_closed_peer_ends_the_receive) {
+TEST(IpcChannel, ClosedPeerEndsTheReceive) {
   TempDir dir;
   Loopback loop = Connect(dir);
   loop.client.Close();
@@ -241,7 +241,7 @@ TEST(IpcChannel, a_closed_peer_ends_the_receive) {
   EXPECT_EQ(got.status(), ErrorCode::end_of_stream);
 }
 
-TEST(IpcChannel, receive_refuses_a_frame_past_its_limit) {
+TEST(IpcChannel, ReceiveRefusesAFramePastItsLimit) {
   TempDir dir;
   Loopback loop = Connect(dir);
   VILA_EXPECT_OK(loop.client.Send(MakeFrame(1, 9, 0)));
@@ -249,14 +249,14 @@ TEST(IpcChannel, receive_refuses_a_frame_past_its_limit) {
   EXPECT_EQ(got.status(), ErrorCode::invalid_arguments);
 }
 
-TEST(IpcChannel, a_channel_that_is_not_open_refuses_io) {
+TEST(IpcChannel, ChannelThatIsNotOpenRefusesIo) {
   Channel channel;
   EXPECT_FALSE(channel.IsOpen());
   EXPECT_EQ(channel.Send(Frame{}).Code(), ErrorCode::invalid_call);
   EXPECT_EQ(channel.Receive().status(), ErrorCode::invalid_call);
 }
 
-TEST(IpcChannel, a_channel_moves_with_its_handle) {
+TEST(IpcChannel, ChannelMovesWithItsHandle) {
   TempDir dir;
   Loopback loop = Connect(dir);
   Channel moved = std::move(loop.client);
@@ -269,7 +269,7 @@ TEST(IpcChannel, a_channel_moves_with_its_handle) {
   EXPECT_TRUE(SameFrame(got.ValueOrDie(), sent));
 }
 
-TEST(IpcChannel, connect_waits_for_the_listener) {
+TEST(IpcChannel, ConnectWaitsForTheListener) {
   TempDir dir;
   const auto endpoint = Endpoint(dir);
   Channel client;
@@ -290,7 +290,7 @@ TEST(IpcChannel, connect_waits_for_the_listener) {
   EXPECT_TRUE(connected);
 }
 
-TEST(IpcChannel, connect_gives_up_after_the_timeout) {
+TEST(IpcChannel, ConnectGivesUpAfterTheTimeout) {
   const auto start = std::chrono::steady_clock::now();
   TempDir dir;
   const auto got = Channel::Connect(Endpoint(dir), 100ms);
@@ -298,7 +298,7 @@ TEST(IpcChannel, connect_gives_up_after_the_timeout) {
   EXPECT_GE(std::chrono::steady_clock::now() - start, 100ms);
 }
 
-TEST(IpcChannel, an_endpoint_is_served_by_one_listener) {
+TEST(IpcChannel, EndpointIsServedByOneListener) {
   TempDir dir;
   const auto endpoint = Endpoint(dir);
   auto first = Listener::Listen(endpoint);
@@ -307,7 +307,7 @@ TEST(IpcChannel, an_endpoint_is_served_by_one_listener) {
   EXPECT_FALSE(second.Ok());
 }
 
-TEST(IpcChannel, a_listener_serves_clients_in_turn) {
+TEST(IpcChannel, ListenerServesClientsInTurn) {
   TempDir dir;
   const auto endpoint = Endpoint(dir);
   auto listener = Listener::Listen(endpoint);
@@ -320,7 +320,7 @@ TEST(IpcChannel, a_listener_serves_clients_in_turn) {
     auto client = Channel::Connect(endpoint);
     serving.join();
     VILA_ASSERT_OK(client);
-    const Frame ping = FrameOf(1, {static_cast<uint8_t>(i)});
+    const Frame ping = FrameOf(1, {static_cast<std::uint8_t>(i)});
     VILA_EXPECT_OK(client.ValueOrDie().Send(ping));
     auto got = server.Receive();
     VILA_ASSERT_OK(got);
@@ -329,5 +329,4 @@ TEST(IpcChannel, a_listener_serves_clients_in_turn) {
   }
 }
 
-}  // namespace
 }  // namespace vila::ipc

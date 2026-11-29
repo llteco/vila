@@ -27,6 +27,7 @@
 #include <string_view>
 #include <vector>
 
+#include "vila/status/status.h"
 #include "vila/status/statusor.h"
 
 namespace vila::ipc {
@@ -36,15 +37,15 @@ inline constexpr std::size_t kMaxFrame = 256U << 20U;
 
 /// One message of a channel: a `kind` the two ends agree on, and its bytes.
 struct Frame {
-  uint8_t kind = 0;
-  std::vector<uint8_t> payload;
+  std::uint8_t kind = 0;
+  std::vector<std::uint8_t> payload;
 };
 
 /**
- * @brief `frame` as it travels: `[u32 LE payload_len][u8 kind][payload]`,
- * where `payload_len` counts the kind byte.
+ * @brief `frame` as it travels: `[u32 LE length][u8 kind][payload]`, where
+ * `length` counts the kind byte.
  */
-std::vector<uint8_t> EncodeFrame(const Frame& frame);
+std::vector<std::uint8_t> EncodeFrame(const Frame& frame);
 
 /**
  * @brief The frame in the first `size` bytes of `data`.
@@ -56,7 +57,9 @@ std::vector<uint8_t> EncodeFrame(const Frame& frame);
  *         of at most `max_frame` bytes.
  */
 StatusOr<Frame> DecodeFrame(
-    const uint8_t* data, std::size_t size, std::size_t max_frame = kMaxFrame
+    const std::uint8_t* data,
+    std::size_t size,
+    std::size_t max_frame = kMaxFrame
 );
 
 /**
@@ -113,8 +116,9 @@ class Channel {
   /// Whether the channel is open.
   bool IsOpen() const;
 
-  /// The endpoint the channel was opened on, or served from.
-  std::string_view endpoint() const;
+  /// The endpoint the channel was opened on, or served from; empty once
+  /// closed.
+  std::string_view Endpoint() const;
 
  private:
   friend class Listener;
@@ -152,8 +156,8 @@ class Listener {
   /// Stop serving; a connected client keeps its channel. No-op when closed.
   void Close();
 
-  /// The endpoint being served.
-  std::string_view endpoint() const;
+  /// The endpoint being served; empty once closed.
+  std::string_view Endpoint() const;
 
  private:
   struct Impl;

@@ -28,13 +28,13 @@ deps = ["//vila/ipc"]  # "//vila:vila" pulls it in as well
 
 namespace vila::ipc {
 struct Frame {
-  uint8_t kind = 0;                // what the two ends agree it means
-  std::vector<uint8_t> payload;
+  std::uint8_t kind = 0;           // what the two ends agree it means
+  std::vector<std::uint8_t> payload;
 };
 }
 
 // On the wire: [u32 LE length][u8 kind][payload]; length counts the kind byte.
-std::vector<uint8_t> bytes = vila::ipc::EncodeFrame(frame);
+std::vector<std::uint8_t> bytes = vila::ipc::EncodeFrame(frame);
 vila::StatusOr<vila::ipc::Frame> back =
     vila::ipc::DecodeFrame(bytes.data(), bytes.size());
 // DecodeFrame refuses anything that is not exactly one frame, or a frame
@@ -61,9 +61,9 @@ vila::StatusOr<vila::ipc::Frame> next = channel.ValueOrDie().Receive();
 if (next.status() == vila::ErrorCode::end_of_stream) {
   // The peer closed its end.
 }
+channel.ValueOrDie().Endpoint();   // std::string_view; empty once closed
 channel.ValueOrDie().Close();
 channel.ValueOrDie().IsOpen();     // false once closed
-channel.ValueOrDie().endpoint();   // std::string_view
 ```
 
 `Receive(max_frame)` takes a smaller limit for a peer that has not earned

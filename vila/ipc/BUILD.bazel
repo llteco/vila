@@ -20,7 +20,11 @@ package(default_visibility = ["//visibility:public"])
 
 vila_cc_library(
     name = "ipc",
-    srcs = ["channel.cc"],
+    srcs = [
+        "channel.cc",
+        "frame.cc",
+    ],
     hdrs = ["channel.h"],
+    textual_hdrs = ["frame_internals.h"],
     deps = ["@vila//vila/status"],
 )
