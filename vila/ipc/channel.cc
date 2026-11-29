@@ -55,15 +55,23 @@ namespace vila::ipc {
 
 #ifdef _WIN32
 using Handle = HANDLE;
-const Handle kInvalidHandle = INVALID_HANDLE_VALUE;
 /// What a pipe holds, each way, before a write waits for the other end.
 constexpr DWORD kPipeBuffer = 64U << 10U;
 #else
 using Handle = int;
-constexpr Handle kInvalidHandle = -1;
 /// Only the owner may talk through the socket file.
 constexpr mode_t kSocketMode = 0600;
 #endif
+
+/// The handle the OS gives for none. A function rather than a global: on
+/// Windows a handle is a pointer, and a global pointer wants protecting.
+static Handle InvalidHandle() {
+#ifdef _WIN32
+  return INVALID_HANDLE_VALUE;
+#else
+  return -1;
+#endif
+}
 
 /// How often `Connect` tries again while the endpoint does not answer.
 constexpr auto kRetryInterval = std::chrono::milliseconds(10);
@@ -100,7 +108,7 @@ static std::wstring Widen(std::string_view text) {
   if (text.empty()) {
     return {};
   }
-  const int kSize = MultiByteToWideChar(
+  const auto kSize = MultiByteToWideChar(
       CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0
   );
   std::wstring wide(static_cast<std::size_t>(kSize), L'\0');
@@ -120,11 +128,11 @@ static Status TryOpen(const std::string& endpoint, Handle* handle) {
       wide.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0,
       nullptr
   );
-  if (opened != kInvalidHandle) {
+  if (opened != InvalidHandle()) {
     *handle = opened;
     return Success();
   }
-  const int kCode = static_cast<int>(GetLastError());
+  const auto kCode = static_cast<int>(GetLastError());
   if (kCode == ERROR_PIPE_BUSY || kCode == ERROR_FILE_NOT_FOUND) {
     return WaitTimeout("{} has no free instance (error {})", endpoint, kCode);
   }
@@ -140,7 +148,7 @@ static Status TryOpen(const std::string& endpoint, Handle* handle) {
   if (::connect(
           opened, reinterpret_cast<sockaddr*>(&address), sizeof(address)
       ) != 0) {
-    const int kCode = errno;
+    const auto kCode = errno;
     ::close(opened);
     if (kCode == ENOENT || kCode == ECONNREFUSED) {
       return WaitTimeout("{} refused the connection", endpoint);
@@ -166,12 +174,12 @@ static StatusOr<bool> ReadExact(
     if (!ReadFile(
             handle, data + got, static_cast<DWORD>(kWanted), &count, nullptr
         )) {
-      const int kCode = static_cast<int>(GetLastError());
-      // The peer is gone; what it wrote before that was already read.
-      if (kCode == ERROR_BROKEN_PIPE || kCode == ERROR_NO_DATA) {
-        break;
+      const auto kCode = static_cast<int>(GetLastError());
+      // Any other failure is one; the peer being gone reads as no bytes.
+      if (kCode != ERROR_BROKEN_PIPE && kCode != ERROR_NO_DATA) {
+        return SystemError("ReadFile", kCode);
       }
-      return SystemError("ReadFile", kCode);
+      count = 0;
     }
 #else
     ssize_t count = ::read(handle, data + got, kWanted);
@@ -260,15 +268,15 @@ static Status CreateInstance(
     const std::string& endpoint, bool first, Handle* instance
 ) {
   std::wstring wide = Widen(endpoint);
-  const DWORD kFlag = first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0;
+  const auto kFlag = first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0;
   Handle created = CreateNamedPipeW(
       wide.c_str(), PIPE_ACCESS_DUPLEX | kFlag,
       PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT |
           PIPE_REJECT_REMOTE_CLIENTS,
       PIPE_UNLIMITED_INSTANCES, kPipeBuffer, kPipeBuffer, 0, nullptr
   );
-  if (created == kInvalidHandle) {
-    const int kCode = static_cast<int>(GetLastError());
+  if (created == InvalidHandle()) {
+    const auto kCode = static_cast<int>(GetLastError());
     if (kCode == ERROR_ACCESS_DENIED) {
       return InvalidCall("{} is served by another listener", endpoint);
     }
@@ -277,10 +285,23 @@ static Status CreateInstance(
   *instance = created;
   return Success();
 }
+
+/// Make sure a pipe instance waits for the next client of `endpoint`.
+static Status AwaitNext(
+    const std::string& endpoint, bool* first, Handle* pending
+) {
+  if (*pending != InvalidHandle()) return Success();
+  if (Status created = CreateInstance(endpoint, *first, pending);
+      !created.Ok()) {
+    return created;
+  }
+  *first = false;
+  return Success();
+}
 #endif
 
 struct Channel::Impl {
-  Handle handle = kInvalidHandle;
+  Handle handle = InvalidHandle();
   std::string endpoint;
 };
 
@@ -288,12 +309,12 @@ struct Listener::Impl {
   std::string endpoint;
 #ifdef _WIN32
   /// The pipe instance waiting for a client.
-  Handle pending = kInvalidHandle;
+  Handle pending = InvalidHandle();
   /// Until an instance exists, creating one fails should another listener
   /// serve the pipe.
   bool first = true;
 #else
-  Handle handle = kInvalidHandle;
+  Handle handle = InvalidHandle();
 #endif
 };
 
@@ -432,14 +453,14 @@ StatusOr<Frame> Channel::Receive(std::size_t max_frame) {
 }
 
 void Channel::Close() {
-  if (impl_ && impl_->handle != kInvalidHandle) {
+  if (impl_ && impl_->handle != InvalidHandle()) {
     Release(impl_->handle);
-    impl_->handle = kInvalidHandle;
+    impl_->handle = InvalidHandle();
   }
 }
 
 bool Channel::IsOpen() const {
-  return impl_ && impl_->handle != kInvalidHandle;
+  return impl_ && impl_->handle != InvalidHandle();
 }
 
 std::string_view Channel::endpoint() const {
@@ -475,7 +496,7 @@ StatusOr<Listener> Listener::Listen(std::string_view endpoint) {
   }
   // A socket file a dead server left behind must go; a live server's stays.
   if (::access(impl->endpoint.c_str(), F_OK) == 0) {
-    Handle probe = kInvalidHandle;
+    Handle probe = InvalidHandle();
     if (TryOpen(impl->endpoint, &probe).Ok()) {
       Release(probe);
       return InvalidCall("{} is served by another listener", endpoint);
@@ -523,32 +544,21 @@ StatusOr<Channel> Listener::Accept() {
 #ifdef _WIN32
   auto wait_client = [this]() -> StatusOr<Handle> {
     for (;;) {
-      // `Listen` made the instance that waits for the first client; every
-      // client served costs one, made here for the next.
-      if (impl_->pending == kInvalidHandle) {
-        if (Status created =
-                CreateInstance(impl_->endpoint, impl_->first, &impl_->pending);
-            !created.Ok()) {
-          return created;
-        }
-        impl_->first = false;
+      // Every client served costs one instance, made for the next one.
+      if (Status ready =
+              AwaitNext(impl_->endpoint, &impl_->first, &impl_->pending);
+          !ready.Ok()) {
+        return ready;
       }
       const Handle kInstance = impl_->pending;
-      impl_->pending = kInvalidHandle;
-      if (ConnectNamedPipe(kInstance, nullptr)) {
-        return kInstance;
-      }
-      const int kCode = static_cast<int>(GetLastError());
+      impl_->pending = InvalidHandle();
+      if (ConnectNamedPipe(kInstance, nullptr)) return kInstance;
+      const auto kCode = static_cast<int>(GetLastError());
       // A client got in between creating the instance and this call.
-      if (kCode == ERROR_PIPE_CONNECTED) {
-        return kInstance;
-      }
+      if (kCode == ERROR_PIPE_CONNECTED) return kInstance;
       Release(kInstance);
-      // A client connected and left again before this call: wait for the
-      // next one.
-      if (kCode != ERROR_NO_DATA) {
-        return SystemError("ConnectNamedPipe", kCode);
-      }
+      // A client connected and left again before this call: wait for the next.
+      if (kCode != ERROR_NO_DATA) return SystemError("ConnectNamedPipe", kCode);
     }
   };
   StatusOr<Handle> instance = wait_client();
@@ -561,7 +571,7 @@ StatusOr<Channel> Listener::Accept() {
   CreateInstance(impl_->endpoint, false, &impl_->pending);
   return connected;
 #else
-  Handle client = kInvalidHandle;
+  Handle client = InvalidHandle();
   do {
     client = ::accept(impl_->handle, nullptr, nullptr);
   } while (client < 0 && errno == EINTR);

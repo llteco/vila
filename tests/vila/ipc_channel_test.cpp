@@ -16,9 +16,9 @@
  */
 #include <gtest/gtest.h>
 
-#include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <random>
 #include <string>
 #include <thread>
@@ -51,16 +51,46 @@ std::string Text(const StatusOr<T>& status_or) {
 
 #define VILA_EXPECT_OK(expr) EXPECT_TRUE(Ok(expr)) << Text(expr)
 
-/// An endpoint no other test uses: a pipe name on Windows, a socket path in
-/// /tmp elsewhere.
-std::string Endpoint() {
-  static std::atomic<int> count = 0;
-  const auto tag =
-      std::to_string(std::random_device{}()) + "-" + std::to_string(count++);
+/// A name no other test, or run, uses.
+std::string Tag() {
+  std::random_device device;
+  return std::to_string(device());
+}
+
+/// A directory of this test's own under the temp directory, removed when the
+/// test ends: the owner's alone, so nobody else writes where a socket goes.
+struct TempDir {
+  TempDir() : path(Make()) {}
+
+  TempDir(const TempDir&) = delete;
+  TempDir& operator=(const TempDir&) = delete;
+
+  ~TempDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+  }
+
+  std::filesystem::path path;
+
+ private:
+  static std::filesystem::path Make() {
+    std::error_code ec;
+    std::filesystem::path path =
+        std::filesystem::temp_directory_path(ec) / ("vila-ipc-test-" + Tag());
+    std::filesystem::remove_all(path, ec);
+    std::filesystem::create_directory(path, ec);
+    return path;
+  }
+};
+
+/// The endpoint to serve for `dir`: a pipe name on Windows, a socket file in
+/// `dir` elsewhere.
+std::string Endpoint(const TempDir& dir) {
 #ifdef _WIN32
-  return std::string("\\\\.\\pipe\\vila-ipc-test-") + tag;
+  (void)dir;
+  return std::string("\\\\.\\pipe\\vila-ipc-test-") + Tag();
 #else
-  return "/tmp/vila-ipc-test-" + tag + ".sock";
+  return (dir.path / "sock").string();
 #endif
 }
 
@@ -88,10 +118,10 @@ struct Loopback {
   Channel client;
 };
 
-/// Serve a fresh endpoint once.
-Loopback Connect() {
+/// Serve the endpoint of `dir` once.
+Loopback Connect(const TempDir& dir) {
   Loopback loop;
-  loop.listener = Listener::Listen(Endpoint()).ConsumeValueOrDie();
+  loop.listener = Listener::Listen(Endpoint(dir)).ConsumeValueOrDie();
   std::thread serving([&loop] {
     loop.server = loop.listener.Accept().ConsumeValueOrDie();
   });
@@ -136,7 +166,8 @@ TEST(IpcChannel, decode_refuses_bytes_that_are_not_one_frame) {
 }
 
 TEST(IpcChannel, frames_cross_a_channel_in_order_both_ways) {
-  Loopback loop = Connect();
+  TempDir dir;
+  Loopback loop = Connect(dir);
   EXPECT_TRUE(loop.server.IsOpen());
   EXPECT_TRUE(loop.client.IsOpen());
 
@@ -159,7 +190,8 @@ TEST(IpcChannel, frames_cross_a_channel_in_order_both_ways) {
 }
 
 TEST(IpcChannel, a_frame_larger_than_the_pipe_buffer_crosses) {
-  Loopback loop = Connect();
+  TempDir dir;
+  Loopback loop = Connect(dir);
   // Written while nobody reads yet: more than a pipe buffer holds.
   const Frame big = MakeFrame(9, 3U << 20U, 0xab);
   Frame received;
@@ -176,7 +208,8 @@ TEST(IpcChannel, a_frame_larger_than_the_pipe_buffer_crosses) {
 }
 
 TEST(IpcChannel, a_closed_peer_ends_the_receive) {
-  Loopback loop = Connect();
+  TempDir dir;
+  Loopback loop = Connect(dir);
   loop.client.Close();
   EXPECT_FALSE(loop.client.IsOpen());
   const auto got = loop.server.Receive();
@@ -184,7 +217,8 @@ TEST(IpcChannel, a_closed_peer_ends_the_receive) {
 }
 
 TEST(IpcChannel, receive_refuses_a_frame_past_its_limit) {
-  Loopback loop = Connect();
+  TempDir dir;
+  Loopback loop = Connect(dir);
   VILA_EXPECT_OK(loop.client.Send(MakeFrame(1, 9, 0)));
   const auto got = loop.server.Receive(8);
   EXPECT_EQ(got.status(), ErrorCode::invalid_arguments);
@@ -198,7 +232,8 @@ TEST(IpcChannel, a_channel_that_is_not_open_refuses_io) {
 }
 
 TEST(IpcChannel, a_channel_moves_with_its_handle) {
-  Loopback loop = Connect();
+  TempDir dir;
+  Loopback loop = Connect(dir);
   Channel moved = std::move(loop.client);
   EXPECT_FALSE(loop.client.IsOpen());
   EXPECT_TRUE(moved.IsOpen());
@@ -210,7 +245,8 @@ TEST(IpcChannel, a_channel_moves_with_its_handle) {
 }
 
 TEST(IpcChannel, connect_waits_for_the_listener) {
-  const auto endpoint = Endpoint();
+  TempDir dir;
+  const auto endpoint = Endpoint(dir);
   Channel client;
   bool connected = false;
   std::thread connecting([&client, &connected, &endpoint] {
@@ -231,13 +267,15 @@ TEST(IpcChannel, connect_waits_for_the_listener) {
 
 TEST(IpcChannel, connect_gives_up_after_the_timeout) {
   const auto start = std::chrono::steady_clock::now();
-  const auto got = Channel::Connect(Endpoint(), 100ms);
+  TempDir dir;
+  const auto got = Channel::Connect(Endpoint(dir), 100ms);
   EXPECT_EQ(got.status(), ErrorCode::wait_time_out);
   EXPECT_GE(std::chrono::steady_clock::now() - start, 100ms);
 }
 
 TEST(IpcChannel, an_endpoint_is_served_by_one_listener) {
-  const auto endpoint = Endpoint();
+  TempDir dir;
+  const auto endpoint = Endpoint(dir);
   auto first = Listener::Listen(endpoint);
   VILA_ASSERT_OK(first);
   const auto second = Listener::Listen(endpoint);
@@ -245,7 +283,8 @@ TEST(IpcChannel, an_endpoint_is_served_by_one_listener) {
 }
 
 TEST(IpcChannel, a_listener_serves_clients_in_turn) {
-  const auto endpoint = Endpoint();
+  TempDir dir;
+  const auto endpoint = Endpoint(dir);
   auto listener = Listener::Listen(endpoint);
   VILA_ASSERT_OK(listener);
   for (int i = 0; i < 2; i++) {
