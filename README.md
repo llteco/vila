@@ -8,6 +8,7 @@ VILA is an infrastructure for C++ programming in computer vision field. It conta
 - An easy-to-use error handling system (Status and StatusOr).
 - A simple timer and profiler.
 - A template header-only DAG class.
+- A local IPC channel (named pipe on Windows, Unix domain socket elsewhere) carrying length-prefixed frames.
 - Natively support both CMake and Bazel.
 
 ## Integration Guide

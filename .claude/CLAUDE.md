@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-VILA (Vision Infrastructure Library Assembler) is a C++ infrastructure library for computer vision applications. It provides JSON-based configuration, logging with WPP support, reflection registry, error handling (Status/StatusOr), profiling tools, and a template DAG library.
+VILA (Vision Infrastructure Library Assembler) is a C++ infrastructure library for computer vision applications. It provides JSON-based configuration, logging with WPP support, reflection registry, error handling (Status/StatusOr), profiling tools, a template DAG library, and a local IPC channel (named pipe / Unix domain socket).
 
 ## Build Systems
 
@@ -71,6 +71,7 @@ vila/           # Core library components
   ├── config           # JSON-based configuration system
   ├── graph            # Template header-only DAG library (dag.h, digraph.h, graph.h, node.h, route.h, traversal.h)
   ├── hook             # Windows DLL hooking via Detours library
+  ├── ipc              # Local IPC channel: named pipe (Windows) or Unix domain socket, carrying length-prefixed frames (channel.h)
   ├── logging          # Logger with WPP support (code_location, logger)
   ├── profiling        # ITT instrumentation, timer, trace utilities
   ├── status           # Status and StatusOr error handling

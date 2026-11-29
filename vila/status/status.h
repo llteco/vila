@@ -84,6 +84,8 @@ enum class ErrorCode : int {
   invalid_memory_layout = -20,
   /// invalid memory format
   invalid_memory_format = -21,
+  /// the peer closed the channel (vila::ipc)
+  end_of_stream = -22,
   /// device context error
   context_changed = -30,
   /// internal error
@@ -306,6 +308,13 @@ inline Status InvalidFormat(T fmt, Args&&... args) {
   return Status(
       ErrorCode::invalid_memory_format,
       fmt::format(fmt, std::forward<Args>(args)...)
+  );
+}
+
+template <class T, class... Args>
+inline Status EndOfStream(T fmt, Args&&... args) {
+  return Status(
+      ErrorCode::end_of_stream, fmt::format(fmt, std::forward<Args>(args)...)
   );
 }
 

@@ -72,6 +72,8 @@ std::string StatusCodeToString(ErrorCode code) {
       return "INVALID_MEMORY_LAYOUT";
     case ErrorCode::invalid_memory_format:
       return "INVALID_MEMORY_FORMAT";
+    case ErrorCode::end_of_stream:
+      return "END_OF_STREAM";
     case ErrorCode::context_changed:
       return "CONTEXT_CHANGED";
     case ErrorCode::unknown:

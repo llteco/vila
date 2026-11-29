@@ -50,6 +50,17 @@ vila_cc_test(
 )
 
 vila_cc_test(
+    name = "ipc_channel_test",
+    # A channel that waits forever is a failure, not a 5 minute hang.
+    timeout = "short",
+    srcs = ["ipc_channel_test.cpp"],
+    deps = [
+        "//vila/ipc",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+vila_cc_test(
     name = "code_location_test",
     srcs = ["code_location_test.cpp"],
     deps = [
