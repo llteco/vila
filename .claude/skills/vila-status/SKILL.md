@@ -52,6 +52,8 @@ enum class ErrorCode : int {
     invalid_memory_shape = -19,
     invalid_memory_layout = -20,
     invalid_memory_format = -21,
+    // Channel errors
+    end_of_stream = -22,            // The peer closed the IPC channel
     context_changed = -30,
     internal_error = -99,
 };
@@ -122,6 +124,7 @@ vila::Status CalculatorAborted("calculator {} aborted", name);
 vila::Status CalculatorSkip("skipping {}", name);
 vila::Status WaitTimeout("timeout after {} ms", ms);
 vila::Status ContextChanged("context changed");
+vila::Status EndOfStream("{} closed the channel", endpoint);
 ```
 
 ## StatusOr<T>

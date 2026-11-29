@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 """
 
-module(name = "vila", version = "1.0.6")
+module(name = "vila", version = "1.0.7")
 
 bazel_dep(name = "bazel_skylib", version = "1.9.0")
 bazel_dep(name = "bazel_features", version = "1.50.0")

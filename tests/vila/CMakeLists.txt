@@ -23,6 +23,11 @@ target_link_libraries(
     config_test PRIVATE GTest::gtest GTest::gtest_main vila)
 gtest_add_tests(TARGET config_test)
 
+add_executable(ipc_channel_test ipc_channel_test.cpp)
+target_link_libraries(
+    ipc_channel_test PRIVATE GTest::gtest GTest::gtest_main vila)
+gtest_add_tests(TARGET ipc_channel_test)
+
 add_executable(logger_test logger_test.cpp)
 target_link_libraries(
     logger_test PRIVATE GTest::gtest GTest::gtest_main vila)

@@ -82,6 +82,7 @@ cc_library(
         "@vila//vila/config",
         "@vila//vila/graph:dag",
         "@vila//vila/graph:route",
+        "@vila//vila/ipc",
         "@vila//vila/logging:logger",
         "@vila//vila/profiling:timer",
         "@vila//vila/profiling:tracer",
