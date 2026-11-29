@@ -55,6 +55,8 @@ vila::StatusOr<vila::ipc::Channel> channel =
     vila::ipc::Channel::Connect(R"(\\.\pipe\my-service)");
 
 channel.ValueOrDie().Send(frame);                        // vila::Status
+channel.ValueOrDie().Send("plain text");                 // a frame of no kind,
+                                                         // for a peer that takes text
 vila::StatusOr<vila::ipc::Frame> next = channel.ValueOrDie().Receive();
 if (next.status() == vila::ErrorCode::end_of_stream) {
   // The peer closed its end.

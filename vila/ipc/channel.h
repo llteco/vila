@@ -95,6 +95,10 @@ class Channel {
   /// Write `frame` as a whole.
   Status Send(const Frame& frame);
 
+  /// Write `payload` as a frame of no kind: for a peer that takes its
+  /// requests as text, not typed frames.
+  Status Send(std::string_view payload);
+
   /**
    * @brief Read the next frame.
    *

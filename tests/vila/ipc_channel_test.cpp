@@ -153,6 +153,27 @@ TEST(IpcChannel, a_frame_without_payload_round_trips) {
   EXPECT_TRUE(SameFrame(got.ValueOrDie(), sent));
 }
 
+TEST(IpcChannel, a_string_goes_as_a_frame_of_no_kind) {
+  TempDir dir;
+  Loopback loop = Connect(dir);
+  // For a peer that takes its requests as text.
+  VILA_EXPECT_OK(loop.client.Send("plain text"));
+  VILA_EXPECT_OK(loop.client.Send(""));
+  const auto got = loop.server.Receive();
+  VILA_ASSERT_OK(got);
+  EXPECT_EQ(got.ValueOrDie().kind, 0);
+  EXPECT_EQ(
+      std::string(
+          reinterpret_cast<const char*>(got.ValueOrDie().payload.data()),
+          got.ValueOrDie().payload.size()
+      ),
+      "plain text"
+  );
+  const auto empty = loop.server.Receive();
+  VILA_ASSERT_OK(empty);
+  EXPECT_TRUE(empty.ValueOrDie().payload.empty());
+}
+
 TEST(IpcChannel, decode_refuses_bytes_that_are_not_one_frame) {
   const auto bytes = EncodeFrame(FrameOf(3, {1, 2, 3}));
   const auto refused = ErrorCode::invalid_arguments;

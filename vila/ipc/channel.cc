@@ -260,6 +260,27 @@ static StatusOr<std::size_t> FrameSize(
   return static_cast<std::size_t>(length);
 }
 
+/// Write one frame: the head, then `size` bytes of `payload` of `kind`.
+static Status SendParts(
+    Handle handle,
+    std::uint8_t kind,
+    const std::uint8_t* payload,
+    std::size_t size
+) {
+  const std::size_t kLength = size + 1;
+  if (kLength > std::numeric_limits<std::uint32_t>::max()) {
+    return InvalidArguments("frame of {} bytes is too large", kLength);
+  }
+  // The payload is written from where it is; only the head is staged.
+  std::array<std::uint8_t, kPrefixSize + 1> head{};
+  PutLength(static_cast<std::uint32_t>(kLength), head.data());
+  head[kPrefixSize] = kind;
+  if (Status sent = WriteAll(handle, head.data(), head.size()); !sent.Ok()) {
+    return sent;
+  }
+  return WriteAll(handle, payload, size);
+}
+
 #ifdef _WIN32
 /// Create the pipe instance that waits for the next client of `endpoint`,
 /// into `instance`. The first instance of a pipe is refused while another
@@ -393,19 +414,19 @@ Status Channel::Send(const Frame& frame) {
   if (!impl_) {
     return InvalidCall("Channel::Send on a channel that is not open");
   }
-  const std::size_t kLength = frame.payload.size() + 1;
-  if (kLength > std::numeric_limits<std::uint32_t>::max()) {
-    return InvalidArguments("frame of {} bytes is too large", kLength);
+  return SendParts(
+      impl_->handle, frame.kind, frame.payload.data(), frame.payload.size()
+  );
+}
+
+Status Channel::Send(std::string_view payload) {
+  if (!impl_) {
+    return InvalidCall("Channel::Send on a channel that is not open");
   }
-  // The payload is written from where it is; only the head is staged.
-  std::array<std::uint8_t, kPrefixSize + 1> head{};
-  PutLength(static_cast<std::uint32_t>(kLength), head.data());
-  head[kPrefixSize] = frame.kind;
-  if (Status sent = WriteAll(impl_->handle, head.data(), head.size());
-      !sent.Ok()) {
-    return sent;
-  }
-  return WriteAll(impl_->handle, frame.payload.data(), frame.payload.size());
+  return SendParts(
+      impl_->handle, 0, reinterpret_cast<const std::uint8_t*>(payload.data()),
+      payload.size()
+  );
 }
 
 StatusOr<Frame> Channel::Receive(std::size_t max_frame) {
